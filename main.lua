@@ -15,6 +15,7 @@ local CFG = {
     IdleRespawnTime = 8.0,
     SkyWarpDuration = 3.0, -- ระยะเวลาคลูดาว (วินาที)
     BiteInterval = 0.52, MoveInterval = 5.0, EvolveInterval = 8.0, RebirthInterval = 3.0,
+    EvolveHoldDuringBossOrWorm = 5, -- F2: เว้น Evolve กลางสู้ + ช่วง (วินาที) หลังฝนหนอน/บอสลง
     CollectInterval = 0.5, AbilityInterval = 2.0, FlyInterval = 3.0, AimLockInterval = 2.0,
     ChainLightInterval = 2.0, -- เรียก Ability / Skill ทุก 2 วินาที
     SkillRange = 60, BehindOffset = 3,
@@ -118,6 +119,7 @@ local function validateConfig(cfg)
     cfg.StuckMinProgress = clampNumber(cfg.StuckMinProgress, 1, 40, 6)
     cfg.SafeEscapeTimeout = clampNumber(cfg.SafeEscapeTimeout, 1, 30, 4)
     cfg.EvolvePauseAfterPrompt = clampNumber(cfg.EvolvePauseAfterPrompt, 10, 3600, 300)
+    cfg.EvolveHoldDuringBossOrWorm = clampNumber(cfg.EvolveHoldDuringBossOrWorm, 0, 60, 5)
     cfg.AutoRejoin = cfg.AutoRejoin ~= false
     cfg.WormKeywords = normalizeKeywords(cfg.WormKeywords)
     cfg.WormRange = clampNumber(cfg.WormRange, 5, 300, 40)
@@ -1211,6 +1213,18 @@ local function wormGoalPos(origin, now)
 end
 
 -- HUNT
+-- F2: ห้าม Evolve กลางสู้/กำลังฟื้น และเว้นช่วงหลังฝนหนอน/บอสลง
+local function evolveHeld(now)
+    if not S.running or S.recovering then return true end
+    if S.target then return true end
+    local hold = CFG.EvolveHoldDuringBossOrWorm
+    if hold > 0 then
+        if now < S.wormRainUntil + hold then return true end
+        if S.bossDownMsg and now - S.bossDownAt < hold then return true end
+    end
+    return false
+end
+
 local function huntTick(dt)
     local _, hum, hrp = getChar(); if not hum or not hrp or hum.Health <= 0 then return end
     if S.fullAuto or S.huntOn then S.base.farmSec += dt end -- P0 baseline: นาทีที่ฟาร์มจริง
@@ -1343,7 +1357,7 @@ local function huntTick(dt)
     end
 
     -- Evolve
-    if S.autoEvolve and now >= S.evolvePausedUntil and now - (S.lastFire.Evolve or 0) >= CFG.EvolveInterval then
+    if not evolveHeld(now) and S.autoEvolve and now >= S.evolvePausedUntil and now - (S.lastFire.Evolve or 0) >= CFG.EvolveInterval then
         local e = resolve({ "ReplicatedStorage", "AntRemotes", "Evolve" })
         if e then task.spawn(function() pcall(function() e:InvokeServer() end) end); S.lastFire.Evolve = now end
     end
@@ -1948,6 +1962,7 @@ local function setFullAuto(enabled)
     S.biteOn = enabled
     S.skillOn = enabled
     S.autoRb = enabled
+    S.autoEvolve = enabled -- F2: ปิด Full Auto ต้องหยุด Auto Evolve ด้วย
     S.roamOn = enabled
     S.autoCollect = enabled -- Buff collection only; no Orb seeking keywords.
     S.autoWorm = enabled
@@ -2115,12 +2130,12 @@ end
 local function applyProfile(p)
     if type(p) ~= "table" then return false end
     local flags = type(p.flags) == "table" and p.flags or {}
-    if S.fullAuto and not p.fullAuto then setFullAuto(false) end
+    if p.fullAuto == true then setFullAuto(true) -- F3: ตั้ง Full Auto ก่อน แล้วค่ารายฟีเจอร์ที่เซฟไว้จึงไม่ถูกทับ
+    elseif S.fullAuto and not p.fullAuto then setFullAuto(false) end
     for _, id in ipairs(FEAT_ORDER) do
         local v = flags[id]
         if type(v) == "boolean" then FEAT[id].set(v) end
     end
-    if p.fullAuto == true then setFullAuto(true) end
     if type(p.perf) == "string" and PERF[p.perf] then setPerfMode(p.perf) end
     if HAS_FPSCAP and (p.fps == 0 or p.fps == 30 or p.fps == 60) then applyFpsCap(p.fps) end
     if p.scale == 0.85 or p.scale == 1 or p.scale == 1.15 then S.uiScale = p.scale; uiScale.Scale = p.scale end
@@ -2444,7 +2459,7 @@ end
 
 local function updateDetails()
     local ncTag = S.noclip and " | NC" or ""
-    if S.recovering then L.status.Text = "!! RECOVERING (SKY WARP) !!"; L.status.TextColor3 = T.warn
+    if S.recovering then L.status.Text = "!! RECOVERING (WARP) !!"; L.status.TextColor3 = T.warn
     elseif S.inSafeZone then L.status.Text = ("!! SAFE ZONE: %s (%.0fs)"):format(tostring(S.safeName), S.safeTime); L.status.TextColor3 = T.danger
     elseif S.fullAuto then L.status.Text = (S.target and "FULL AUTO" or "FULL AUTO + ROAM") .. " | Spd " .. math.floor(S.speed + 0.5) .. ncTag; L.status.TextColor3 = T.accent
     elseif S.huntOn then L.status.Text = (S.target and "HUNTING" or (S.roamOn and "HUNT+ROAM" or "HUNTING")) .. " | Spd " .. math.floor(S.speed + 0.5) .. ncTag; L.status.TextColor3 = T.accent
