@@ -636,6 +636,7 @@ connect(workspace.DescendantAdded, function(inst)
     if inst.Parent and inst.Parent:IsA("Model") then indexCandidate(inst.Parent) end
 end)
 connect(workspace.DescendantRemoving, function(inst)
+    if S.baseFiredInst[inst] then S.base.collectGone += 1; S.baseFiredInst[inst] = nil end -- P0 fix: นับก่อน indexRemove ไม่งั้น autoCollectTick ไม่เห็นชิ้นที่หาย
     indexRemove(inst)
     if inst.Parent and inst.Parent:IsA("Model") then indexCandidate(inst.Parent) end
 end)
@@ -1268,7 +1269,7 @@ end
 -- F2: ห้าม Evolve กลางสู้/กำลังฟื้น และเว้นช่วงหลังฝนหนอน/บอสลง
 local function evolveHeld(now)
     if not S.running or S.recovering then return true end
-    if S.target then return true end
+    if S.target and targetAlive(S.target) and isBoss(S.target) then return true end -- P0 fix: เดิมบล็อกทุกเป้า ทำให้ Evolve ไม่ยิงใน Full Auto
     local hold = CFG.EvolveHoldDuringBossOrWorm
     if hold > 0 then
         if now < S.wormRainUntil + hold then return true end
