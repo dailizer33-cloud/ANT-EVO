@@ -1,5 +1,4 @@
---[[
-NEWTJ HUNT MODE v6.4 | [🐜] Ant Evolution
+--[[ | [👹] TAYJAY Evolution
 Grouped tabs + Lite/Ultra performance + Collapsible window + Modern dark theme
 (ตรรกะล่า/เดิน/สกิลจาก v5.6 ยังเหมือนเดิม - เปลี่ยนเฉพาะ UI, ประสิทธิภาพ และธีม)
 ================================================================================
