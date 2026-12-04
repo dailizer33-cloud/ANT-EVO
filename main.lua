@@ -497,22 +497,21 @@ end
 
 -- PHASE 3: incremental world index. Full traversal happens once, then changes are event-driven.
 local WorldIndex = { enemies = {}, safeZones = {}, collectibles = {}, worms = {} }
-local matchKeyword
-local function indexRemove(inst)
-    WorldIndex.enemies[inst] = nil
-    WorldIndex.safeZones[inst] = nil
-    WorldIndex.collectibles[inst] = nil
-    WorldIndex.worms[inst] = nil
+-- Phase 1 sense modules (inline parity with src/sense/*)
+-- Logic mirrors src/sense/world_index.lua + src/sense/census.lua + src/sense/classify.lua
+local function matchKeyword(name, kws)
+    local l = string.lower(tostring(name))
+    for _, k in ipairs(kws or {}) do
+        if string.find(l, string.lower(tostring(k)), 1, true) then return true end
+    end
+    return false
 end
 
--- CENSUS (v6.4): เก็บ "ชื่อจริง" ที่เจอใน Workspace / Remote ไว้ทำตารางจับคู่ (ไม่เดาเพิ่มลง keyword เอง)
--- ดูผลได้โดยกดปุ่ม SAVE NAME LOG ที่แท็บ SYSTEM
+-- CENSUS (v6.4): ชื่อจริงที่เจอใน Workspace — ปุ่ม SAVE NAME LOG ที่แท็บ SYSTEM
 local Census = { monsters = {}, items = {}, worms = {}, events = {}, shouts = {}, nMonsters = 0, nItems = 0, nWorms = 0 }
 local censusSeen = setmetatable({}, { __mode = "k" })
 
--- หนอนที่ "เก็บได้" (ไม่มี Humanoid): ชื่อตรง keyword หรืออยู่ใต้โฟลเดอร์/โมเดลที่ชื่อตรง
 local function isWormInstance(inst, name)
-    if not matchKeyword then return false end
     local par = inst.Parent
     if inst:IsA("Model") and inst:FindFirstChildOfClass("Humanoid") then return false end
     if par and par:IsA("Model") and par:FindFirstChildOfClass("Humanoid") then return false end
@@ -520,6 +519,14 @@ local function isWormInstance(inst, name)
     if par and par ~= workspace and matchKeyword(string.lower(par.Name), CFG.WormKeywords) then return true end
     return false
 end
+
+local function indexRemove(inst)
+    WorldIndex.enemies[inst] = nil
+    WorldIndex.safeZones[inst] = nil
+    WorldIndex.collectibles[inst] = nil
+    WorldIndex.worms[inst] = nil
+end
+
 local function indexCandidate(inst)
     if not inst or not inst.Parent then return end
     local char = player.Character
@@ -528,16 +535,13 @@ local function indexCandidate(inst)
         if Players:GetPlayerFromCharacter(inst) then return end
         local name = string.lower(inst.Name)
         local hum = inst:FindFirstChildOfClass("Humanoid")
-        if matchKeyword and matchKeyword(name, CFG.SafeKeywords) then WorldIndex.safeZones[inst] = true end
-        -- Bosses must be indexed independently from normal hunt keywords.
-        -- Otherwise MODE: BOSS cannot ever find bosses whose names are not
-        -- also present in CFG.HuntKeywords.
-        local isHuntTarget = matchKeyword and matchKeyword(name, CFG.HuntKeywords)
-        local isBossTarget = matchKeyword and matchKeyword(name, CFG.BossKeywords)
+        if matchKeyword(name, CFG.SafeKeywords) then WorldIndex.safeZones[inst] = true end
+        -- Bosses indexed independently of hunt keywords (MODE: BOSS).
+        local isHuntTarget = matchKeyword(name, CFG.HuntKeywords)
+        local isBossTarget = matchKeyword(name, CFG.BossKeywords)
         if hum and (isHuntTarget or isBossTarget) then WorldIndex.enemies[inst] = true end
-        if matchKeyword and matchKeyword(name, CFG.BuffKeywords) then WorldIndex.collectibles[inst] = true end
+        if matchKeyword(name, CFG.BuffKeywords) then WorldIndex.collectibles[inst] = true end
         if isWormInstance(inst, name) then WorldIndex.worms[inst] = true end
-        -- census: โมเดลมี Humanoid ทุกตัว (ที่ไม่ใช่ผู้เล่น) -> ใช้ดูว่ามีมอนชื่อไหนที่ keyword ยังจับไม่ได้
         if hum and not censusSeen[inst] and Census.nMonsters < 400 then
             censusSeen[inst] = true
             local key = string.sub(inst.Name, 1, 60)
@@ -549,8 +553,8 @@ local function indexCandidate(inst)
         end
     elseif inst:IsA("BasePart") then
         local name = string.lower(inst.Name)
-        if matchKeyword and matchKeyword(name, CFG.SafeKeywords) then WorldIndex.safeZones[inst] = true end
-        if matchKeyword and matchKeyword(name, CFG.BuffKeywords) then WorldIndex.collectibles[inst] = true end
+        if matchKeyword(name, CFG.SafeKeywords) then WorldIndex.safeZones[inst] = true end
+        if matchKeyword(name, CFG.BuffKeywords) then WorldIndex.collectibles[inst] = true end
         if isWormInstance(inst, name) then WorldIndex.worms[inst] = true end
     end
 end
@@ -597,6 +601,7 @@ local function getChar()
     local c = player.Character; if not c then return nil, nil, nil end
     return c, c:FindFirstChildOfClass("Humanoid"), c:FindFirstChild("HumanoidRootPart")
 end
+-- mirrors src/sense/remotes.lua
 local function resolve(segments)
     local key = table.concat(segments, ".")
     local cached = S.remotes[key]; if cached and cached.Parent then return cached end
@@ -618,13 +623,6 @@ local function getPosition(inst)
     end
     return nil
 end
-matchKeyword = function(name, kws)
-    local l = string.lower(tostring(name))
-    for _, k in ipairs(kws) do
-        if string.find(l, string.lower(tostring(k)), 1, true) then return true end
-    end
-    return false
-end
 local bossCache = setmetatable({}, { __mode = "k" })
 local function isBoss(inst)
     local v = bossCache[inst]
@@ -632,7 +630,7 @@ local function isBoss(inst)
     return v
 end
 
--- สแกนโลกครั้งแรกเป็นชุด ๆ (ไม่ค้างบนแท็บเล็ต) แล้วติดตามการเปลี่ยนแปลงแบบ event
+-- Initial staggered scan + live index (mirrors WorldIndex:bindWorkspace)
 connect(workspace.DescendantAdded, function(inst)
     indexCandidate(inst)
     if inst.Parent and inst.Parent:IsA("Model") then indexCandidate(inst.Parent) end
