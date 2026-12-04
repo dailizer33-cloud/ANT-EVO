@@ -209,6 +209,66 @@ local S = {
     tab = "home", collapsed = false, uiOpen = true, uiScale = CFG.UIScale,
 }
 
+-- ============================================================
+-- P0 BASELINE: scorecard ของ v6.5 — "นับอย่างเดียว ไม่เปลี่ยนพฤติกรรมการฟาร์ม"
+--   * ตัวนับรวมอยู่ใน S.base, รีเซ็ตด้วยปุ่ม RESET BASELINE (แท็บ SYSTEM)
+--   * XP: อ่านจาก leaderstats/attribute ที่ชื่อตรง (ไม่เดารีโมต) ไม่เจอ = xpSource "NOT FOUND"
+--   * จบเซสชันกด SAVE BASELINE SESSION -> ต่อท้าย NEWTJ_MainANT_baseline.json (1 แถว/เซสชัน)
+-- ============================================================
+S.base = {
+    t0 = os.clock(), farmSec = 0,
+    xpGained = 0, xpResets = 0, xpPrev = nil, xpFirst = nil, xpLast = nil, xpSource = "",
+    deaths = 0, stuckEvents = 0, warpSafe = 0, warpMob = 0,
+    idleRespawns = 0, stuckRespawns = 0,
+    biteNil = 0, targetSwitch = 0, collectFired = 0, collectGone = 0, wormNoId = 0,
+}
+S.baseFiredInst = setmetatable({}, { __mode = "k" }) -- inst -> id ที่เคยยิง Collect (ตรวจว่าหายจริงไหม)
+S.baseWormNoId = setmetatable({}, { __mode = "k" })  -- หนอน no-id ที่นับแล้ว (นับตัวละครั้ง)
+
+local XP_NAMES = { "xp", "exp", "experience" }
+local function findXpStat()
+    local ls = player:FindFirstChild("leaderstats")
+    if ls then
+        for _, v in ipairs(ls:GetChildren()) do
+            if v:IsA("IntValue") or v:IsA("NumberValue") then
+                local n = string.lower(v.Name)
+                for _, k in ipairs(XP_NAMES) do
+                    if n == k or string.find(n, k, 1, true) then return v, "leaderstats." .. v.Name end
+                end
+            end
+        end
+    end
+    for _, k in ipairs({ "XP", "Exp", "Experience", "xp", "exp" }) do
+        local a = player:GetAttribute(k)
+        if type(a) == "number" then return nil, "attribute." .. k, a end
+    end
+    return nil, nil
+end
+local function sampleXp()
+    local obj, src, attrVal = findXpStat()
+    local cur = obj and obj.Value or attrVal
+    if type(cur) ~= "number" then
+        if S.base.xpSource == "" then S.base.xpSource = "NOT FOUND" end
+        return
+    end
+    S.base.xpSource = src
+    if S.base.xpFirst == nil then S.base.xpFirst = cur end
+    local prev = S.base.xpPrev
+    if prev ~= nil then
+        if cur > prev then S.base.xpGained += cur - prev
+        elseif cur < prev then S.base.xpResets += 1 end -- Evolve/Rebirth รีเซ็ตค่า: นับเฉพาะส่วนที่เพิ่ม
+    end
+    S.base.xpPrev = cur; S.base.xpLast = cur
+end
+local function resetBaseline()
+    for k, v in pairs(S.base) do
+        if type(v) == "number" then S.base[k] = 0 end
+    end
+    S.base.t0 = os.clock()
+    S.base.xpPrev = nil; S.base.xpFirst = nil; S.base.xpLast = nil; S.base.xpSource = ""
+    table.clear(S.baseFiredInst); table.clear(S.baseWormNoId)
+end
+
 local function perf() return PERF[S.perfMode] or PERF.Off end
 local function scanInterval() return math.max(CFG.TargetScanInterval, perf().scan) end
 
@@ -464,6 +524,15 @@ connect(player.CharacterAdded, function()
     S.stuckTime = 0; S.noActTime = 0; S.recovering = false
     S.stuckAnchor = nil; S.escapePoint = nil; S.safeTime = 0; S.safeWarps = 0
 end)
+-- P0 baseline: นับการตาย แยกจาก respawn สาเหตุอื่น (นับอย่างเดียว)
+local function baseHookDeath(char)
+    task.spawn(function()
+        local hum = char:FindFirstChildOfClass("Humanoid") or char:WaitForChild("Humanoid", 10)
+        if hum and S.running then connect(hum.Died, function() S.base.deaths += 1 end) end
+    end)
+end
+connect(player.CharacterAdded, baseHookDeath)
+if player.Character then baseHookDeath(player.Character) end
 
 local agentPath = PathfindingService:CreatePath({ AgentRadius = 3, AgentHeight = 5, AgentCanJump = true, AgentCanClimb = false })
 
@@ -872,7 +941,7 @@ local function escapeSafeZone(zone)
     -- อยู่ในเซฟโซนนานเกินไป = เดินไม่ออก -> วาร์ปออก (ถ้าวาร์ปหลายรอบแล้วยังไม่หลุด -> respawn)
     if S.safeTime >= CFG.SafeEscapeTimeout then
         S.safeTime = 0; S.safeWarps += 1
-        if S.safeWarps >= 3 then S.safeWarps = 0; respawn(); return end
+        if S.safeWarps >= 3 then S.safeWarps = 0; respawn("stuck"); return end
         if S.escapePoint then
             local p = S.escapePoint
             pcall(function()
@@ -926,6 +995,7 @@ local function startStuckRecovery()
                 hrp.CFrame = CFrame.new(p + Vector3.new(0, 4, 0))
                 hrp.AssemblyLinearVelocity = Vector3.zero
             end)
+            S.base.warpSafe += 1 -- P0 baseline: warp หนีเซฟโซนใน startStuckRecovery
             S.pathPoints = nil; S.pathGoal = nil; S.moveDir = nil; S.escapePoint = nil
             S.noActTime = 0; S.safeTime = 0; S.stuckAnchor = nil
             S.recovering = false
@@ -942,6 +1012,7 @@ local function startStuckRecovery()
                 hrp.CFrame = CFrame.lookAt(warpPos + Vector3.new(0, 2.5, 0), lookAt)
                 hrp.AssemblyLinearVelocity = Vector3.zero
             end)
+            S.base.warpMob += 1 -- P0 baseline: warp ไปหลังมอนใน startStuckRecovery
             S.target = target
             S.pathPoints = nil
             S.pathGoal = nil
@@ -954,14 +1025,17 @@ local function startStuckRecovery()
 
     -- หากไม่มีมอนหรือบอสใน index ให้ใช้ respawn เป็น fallback โดยไม่กระโดด
     S.recovering = false
-    respawn()
+    respawn("stuck")
 end
 
 -- RESPAWN
-respawn = function()
+respawn = function(reason)
     local now = os.clock()
     if now - S.lastRespawn < CFG.RespawnCooldown then return end
     S.lastRespawn = now; S.respawnCount += 1
+    -- P0 baseline: แยกสาเหตุ respawn (idle = ว่างงาน, stuck = หลุดติด/เซฟโซน)
+    if reason == "idle" then S.base.idleRespawns += 1
+    elseif reason == "stuck" then S.base.stuckRespawns += 1 end
     S.stuckTime = 0; S.noActTime = 0; S.target = nil; S.pathPoints = nil; S.moveDir = nil; S.roamPoint = nil
     S.recovering = false; S.stuckAnchor = nil; S.escapePoint = nil; S.safeTime = 0
 
@@ -997,6 +1071,7 @@ local function checkStuck(dt, active)
     local progress = (hrp.Position - S.stuckAnchor).Magnitude
     S.stuckAnchor = hrp.Position; S.stuckAnchorT = now
     if progress < CFG.StuckMinProgress then
+        S.base.stuckEvents += 1 -- P0 baseline: 1 เหตุการณ์/หน้าต่างที่คืบหน้า < StuckMinProgress
         S.stuckTime += elapsed
         if S.stuckTime >= CFG.RespawnTime then
             -- วาร์ปออกจากเซฟโซน/ไปด้านหลังมอน-บอสใกล้สุด แทนการกระโดดหรือดีดขึ้นฟ้า
@@ -1015,7 +1090,11 @@ local function autoCollectTick()
     local origin = hrp and hrp.Position or nil
     local ids, seen = {}, {}
     for v in pairs(WorldIndex.collectibles) do
-        if not v.Parent then indexRemove(v) else
+        if not v.Parent then
+            -- P0 baseline: ชิ้นที่เคยยิง Collect แล้วหายจากโลก = เก็บสำเร็จจริง
+            if S.baseFiredInst[v] then S.base.collectGone += 1; S.baseFiredInst[v] = nil end
+            indexRemove(v)
+        else
             local pos = getPosition(v)
             local inRange = not origin or (pos and (pos - origin).Magnitude <= CFG.ScanRadius)
             if inRange then
@@ -1027,6 +1106,7 @@ local function autoCollectTick()
                 if id and not seen[id] then
                     seen[id] = true
                     table.insert(ids, id)
+                    S.baseFiredInst[v] = id -- P0 baseline: จำว่าชิ้นนี้ถูกยิง Collect
                     -- census: จับคู่ ID กับชื่อ Instance (Collect ส่งแต่ตัวเลข ID ไม่มีชื่อ)
                     local rec = Census.items[id]
                     if not rec and Census.nItems < 500 then
@@ -1037,7 +1117,10 @@ local function autoCollectTick()
             end
         end
     end
-    if #ids > 0 then pcall(fireRemote, c, { ids }) end
+    if #ids > 0 then
+        S.base.collectFired += #ids -- P0 baseline: นับ ID ที่ยิง (ยังไม่ยืนยันผล)
+        pcall(fireRemote, c, { ids })
+    end
 end
 
 -- ============================================================
@@ -1076,7 +1159,11 @@ local function wormTick(now)
             if pos then
                 seenCount += 1
                 local id = wormId(inst)
-                if not id then noId += 1 else
+                if not id then
+                    noId += 1
+                    -- P0 baseline: นับหนอน no-id ตัวละครั้ง (ไม่ซ้ำทุก tick)
+                    if not S.baseWormNoId[inst] then S.baseWormNoId[inst] = true; S.base.wormNoId += 1 end
+                else
                     present[id] = true
                     if Census.worms[id] == nil and Census.nWorms < 500 then
                         Census.worms[id] = string.sub(inst.Name, 1, 60); Census.nWorms += 1
@@ -1126,6 +1213,7 @@ end
 -- HUNT
 local function huntTick(dt)
     local _, hum, hrp = getChar(); if not hum or not hrp or hum.Health <= 0 then return end
+    if S.fullAuto or S.huntOn then S.base.farmSec += dt end -- P0 baseline: นาทีที่ฟาร์มจริง
     pcall(function() hum.WalkSpeed = math.clamp(S.speed, CFG.SpeedMin, CFG.SpeedMax) end)
     if S.noclip then applyNoclip() end
     if os.clock() - S.lastScan >= scanInterval() then scanTargets() end
@@ -1162,7 +1250,7 @@ local function huntTick(dt)
                 S.target = pickTarget(); S.pathPoints = nil
             elseif os.clock() >= S.targetLockUntil then
                 local candidate = pickTarget()
-                if candidate and candidate ~= S.target then S.target = candidate; S.pathPoints = nil end
+                if candidate and candidate ~= S.target then S.base.targetSwitch += 1; S.target = candidate; S.pathPoints = nil end
             end
             if S.target then
                 local tPos = getPosition(S.target)
@@ -1180,7 +1268,7 @@ local function huntTick(dt)
         checkStuck(dt, moving)
         if not moving and not S.target and not S.inSafeZone and not busy then
             S.noActTime += dt
-            if S.noActTime >= CFG.IdleRespawnTime then respawn() end
+            if S.noActTime >= CFG.IdleRespawnTime then respawn("idle") end
         else S.noActTime = 0 end
     else
         S.target = nil; S.inSafeZone = false
@@ -1229,6 +1317,7 @@ local function huntTick(dt)
                     end
                 end)
                 S.lastFire.Bite = now
+                if not targetId then S.base.biteNil += 1 end -- P0 baseline: นับ Bite(nil) — ยังยิงเหมือนเดิม (A/B ใน Phase 2)
             end
         end
     end
@@ -1954,9 +2043,55 @@ Profiles.load()
 
 -- ส่งออกชื่อที่เก็บได้จริง (มอนใน Workspace / ไอเทมจาก ID / หนอน / Event / Shout) ไปเป็นไฟล์ JSON
 local NAMELOG_FILE = "NEWTJ_MainANT_namelog.json"
+-- P0 BASELINE: สรุปรายเซสชัน + บันทึกต่อท้ายไฟล์ (1 แถว/เซสชัน, schemaVersion=1)
+local BASELINE_FILE = "NEWTJ_MainANT_baseline.json"
+local function baselineSnapshot()
+    local mins = S.base.farmSec / 60
+    local hrs = mins / 60
+    local function perMin(n) if mins > 0 then return n / mins end return 0 end
+    local function perHour(n) if hrs > 0 then return n / hrs end return 0 end
+    local unmatched = 0
+    for _, rec in pairs(Census.monsters) do if not rec.matched then unmatched += 1 end end
+    local xpPerMin = -1 -- -1 = ยังไม่เจอแหล่ง XP (ดู xpSource)
+    if S.base.xpSource ~= "" and S.base.xpSource ~= "NOT FOUND" and mins > 0 then
+        xpPerMin = S.base.xpGained / mins
+    end
+    return {
+        schemaVersion = 1, savedAt = os.time(), placeId = game.PlaceId, script = "NEWTJ HUNT MODE v6.5",
+        minutes = mins, xpPerMin = xpPerMin,
+        deathsPerHour = perHour(S.base.deaths), stuckPerHour = perHour(S.base.stuckEvents),
+        warpsPerMin = perMin(S.base.warpSafe + S.base.warpMob),
+        idleRespawnsPerMin = perMin(S.base.idleRespawns),
+        biteNil = S.base.biteNil, wormNoId = S.base.wormNoId, unmatchedNames = unmatched,
+        switchesPerMin = perMin(S.base.targetSwitch),
+        collectFired = S.base.collectFired, collectGone = S.base.collectGone,
+        xpSource = S.base.xpSource, xpGained = S.base.xpGained, xpResets = S.base.xpResets,
+        xpFirst = S.base.xpFirst, xpLast = S.base.xpLast,
+        deaths = S.base.deaths, stuckEvents = S.base.stuckEvents,
+        warpSafe = S.base.warpSafe, warpMob = S.base.warpMob,
+        idleRespawns = S.base.idleRespawns, stuckRespawns = S.base.stuckRespawns,
+        respawnCount = S.respawnCount, wormSent = S.wormSent,
+        perfMode = S.perfMode, fullAuto = S.fullAuto and true or false,
+    }
+end
+local function saveBaselineSession()
+    if not HAS_FILES then return false, "executor has no writefile" end
+    local arr = {}
+    pcall(function()
+        if isfile(BASELINE_FILE) then
+            local raw = HttpService:JSONDecode(readfile(BASELINE_FILE))
+            if type(raw) == "table" then arr = raw end
+        end
+    end)
+    table.insert(arr, baselineSnapshot())
+    local ok, err = pcall(function() writefile(BASELINE_FILE, HttpService:JSONEncode(arr)) end)
+    return ok, err, #arr
+end
+
 local function exportNameLog()
     local out = {
         game = "Ant Evolution", placeId = game.PlaceId, savedAt = os.time(), script = "NEWTJ HUNT MODE v6.5",
+        baseline = baselineSnapshot(),
         monsters = {}, unmatchedMonsters = {}, items = {}, worms = {}, events = Census.events, shouts = Census.shouts,
     }
     for name, rec in pairs(Census.monsters) do
@@ -2028,6 +2163,7 @@ L.rb = stat("Rebirth: 0 OK / 0 fail")
 L.guard = stat("Robux guard: ON | closed 0")
 L.net = stat("Auto rejoin: ON")
 L.worm = stat("Worms: seen 0 | sent 0 | no-id 0")
+L.base = stat("Base: 0m | XP/m n/a | D/h 0 | Stuck/h 0 | Warp/m 0")
 L.event = stat("Events: none")
 L.err = stat("")
 L.err.Visible = false; L.err.TextColor3 = T.danger; L.err.TextWrapped = true
@@ -2159,6 +2295,15 @@ end
 actionRow(pSystem, "SAVE NAME LOG", function()
     local ok, err = exportNameLog()
     updateLogInfo(ok and ("Saved " .. NAMELOG_FILE) or ("Save failed: " .. tostring(err)))
+end)
+actionRow(pSystem, "SAVE BASELINE SESSION", function()
+    local ok, err, n = saveBaselineSession()
+    updateLogInfo(ok and ("Baseline session #" .. tostring(n) .. " saved -> " .. BASELINE_FILE)
+        or ("Baseline save failed: " .. tostring(err)))
+end)
+actionRow(pSystem, "RESET BASELINE", function()
+    resetBaseline()
+    updateLogInfo("Baseline counters reset")
 end)
 updateLogInfo()
 section(pSystem, "Window")
@@ -2329,6 +2474,12 @@ local function updateDetails()
     L.net.Text = "Auto rejoin: " .. (S.autoRejoin and (S.rejoining and ("TRYING %d/%d"):format(S.rejoinTry, CFG.RejoinMaxTries) or "ON") or "OFF")
     L.worm.Text = ("Worms: seen %d | sent %d | no-id %d%s"):format(S.wormSeen, S.wormSent, S.wormNoId, S.listeners.Shout and "" or " | Shout: n/a")
     do
+        local b = baselineSnapshot()
+        L.base.Text = ("Base: %.0fm | XP/m %s | D/h %.1f | Stuck/h %.1f | Warp/m %.2f | Sw/m %.1f | Loot %d/%d"):format(
+            b.minutes, b.xpPerMin >= 0 and ("%.0f"):format(b.xpPerMin) or "n/a",
+            b.deathsPerHour, b.stuckPerHour, b.warpsPerMin, b.switchesPerMin, b.collectGone, b.collectFired)
+    end
+    do
         local nowE, parts = os.clock(), {}
         for name, e in pairs(S.events) do
             if nowE - e.t < 900 then table.insert(parts, name .. ":" .. e.state) end
@@ -2363,12 +2514,13 @@ end
 
 local errCount = 0
 task.spawn(function()
-    local lastUi, lastRb = 0, 0
+    local lastUi, lastRb, lastXp = 0, 0, 0
     while S.running and gui.Parent do
         local ok, err = pcall(function()
             local now = os.clock()
             local pf = perf()
             robuxGuardTick()
+            if now - lastXp >= 1.0 then lastXp = now; sampleXp() end -- P0 baseline: วัด XP ทุก 1 วิ
             if now - lastUi >= math.max(pf.ui, CFG.ScanDelay) then
                 lastUi = now
                 updateHeader()
