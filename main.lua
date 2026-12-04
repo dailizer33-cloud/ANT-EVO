@@ -55,7 +55,7 @@ local CFG = {
 
     -- อัปเดตจาก GitHub + Ant Evolution domain
     HuntKeywords = {
-        "aphid", "ladybug", "worm", "beetle", "spider", "wasp", "bee",
+        "aphid", "ladybug", "CollectWorm", "beetle", "spider", "wasp", "bee",
         "caterpillar", "scorpion", "mosquito", "termite", "locust", "cicada",
         "cricket", "grasshopper", "dragonfly", "tarantula", "leech", "firefly",
         "stinkbug", "centipede", "millipede", "roach", "cockroach",
