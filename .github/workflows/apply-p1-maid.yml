@@ -1,0 +1,37 @@
+name: apply-p1-maid
+
+on:
+  push:
+    branches: [plan/p1-modules]
+    paths: ["tools/apply_p1_maid.py"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: plan/p1-modules
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Apply Phase 1 Maid integration to main.lua
+        run: python3 tools/apply_p1_maid.py
+
+      - name: Commit patched main.lua
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git diff --quiet main.lua; then
+            echo "main.lua already up to date (Maid already integrated or no change)"
+          else
+            git add main.lua
+            git commit -m "Apply Phase 1 Maid integration to main.lua (behaviour parity)"
+            git push
+          fi
