@@ -301,8 +301,61 @@ local function restoreNoclip()
     noclipParts = {}; noclipList = {}; noclipRefresh = 0
 end
 
-local conns = {}
-local function connect(sig, cb) local c = sig:Connect(cb); table.insert(conns, c); return c end
+
+-- ============================================================
+-- Maid (Phase 1) — replaces plain conns table; stop() remains idempotent
+-- ============================================================
+local Maid = {}
+Maid.__index = Maid
+function Maid.new()
+    return setmetatable({ _tasks = {}, _cleaning = false }, Maid)
+end
+function Maid:Give(task)
+    if task == nil then return task end
+    if self._cleaning then
+        local t = typeof(task)
+        if t == "RBXScriptConnection" then pcall(function() task:Disconnect() end)
+        elseif type(task) == "function" then pcall(task)
+        elseif t == "table" and type(task.DoCleaning) == "function" then pcall(function() task:DoCleaning() end)
+        end
+        return task
+    end
+    table.insert(self._tasks, task)
+    return task
+end
+function Maid:GiveConnect(signal, callback)
+    local conn = signal:Connect(callback)
+    self:Give(conn)
+    return conn
+end
+function Maid:DoCleaning()
+    if self._cleaning then return end
+    self._cleaning = true
+    local tasks = self._tasks
+    self._tasks = {}
+    for i = #tasks, 1, -1 do
+        local task = tasks[i]
+        local t = typeof(task)
+        if t == "RBXScriptConnection" then pcall(function() task:Disconnect() end)
+        elseif type(task) == "function" then pcall(task)
+        elseif t == "table" and type(task.DoCleaning) == "function" then pcall(function() task:DoCleaning() end)
+        end
+        tasks[i] = nil
+    end
+    self._cleaning = false
+end
+Maid.Destroy = Maid.DoCleaning
+
+local rootMaid = Maid.new()
+local conns = {} -- kept for compatibility during transition; prefer rootMaid
+
+local function connect(sig, cb)
+    local c = sig:Connect(cb)
+    table.insert(conns, c)
+    rootMaid:Give(c)
+    return c
+end
+
 
 -- ============================================================
 -- LITE / ULTRA GRAPHICS (ลดภาระกราฟิกในเกม - คืนค่าเดิมได้ทุกอย่าง)
@@ -508,6 +561,7 @@ local function stop()
     S.running = false; S.huntOn = false; restoreNoclip()
     for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
     table.clear(conns)
+    rootMaid:DoCleaning()
     if ENV.NEWTJ_FARM_STOP == stop then ENV.NEWTJ_FARM_STOP = nil end
     -- คืนค่ากราฟิก / 3D / FPS เดิมทั้งหมดเมื่อปิดสคริปต์
     task.spawn(function()
