@@ -202,6 +202,8 @@ local S = {
     -- v6.4
     autoWorm = false, wormRainUntil = 0, wormGoal = nil, wormGoalAt = 0, wormSeen = 0, wormSent = 0, wormNoId = 0,
     events = {}, listeners = {}, bossDownMsg = nil, bossDownAt = 0,
+    moveSkill = nil, abilitySkill = nil, selfId = nil, skillRange = 60, abilityRange = 138,
+    pendingMoveDir = nil, pendingMoveAt = 0,
     -- v6.0
     perfMode = START_MODE, render3d = true, fpsCap = 0,
     tab = "home", collapsed = false, uiOpen = true, uiScale = CFG.UIScale,
@@ -527,6 +529,33 @@ end)
 local function faceTowards(hrp, pos)
     local d = pos - hrp.Position; d = Vector3.new(d.X, 0, d.Z)
     if d.Magnitude > 0.1 then pcall(function() hrp.CFrame = CFrame.lookAt(hrp.Position, hrp.Position + d.Unit) end) end
+end
+
+-- สกิลจาก RobloxSpy 2026-12-04 (MoveFx / AbilityFx)
+-- ฝั่งไคลเอนต์ที่ยืนยันแล้ว: AntRemotes.Move:FireServer(direction, nil)
+-- เซิร์ฟเวอร์ตอบ MoveFx.k เป็นชื่อสกิลที่ใส่อยู่ (FoxfireHit เป็นเอฟเฟกต์โดน ไม่ใช่การยิง)
+-- Stomp มาทาง AbilityFx — ยิง AntRemotes.Ability ถ้ามี (ไม่ยิง Lightning/Zap/Static ที่ไม่มีในล็อก)
+local SKILL_BOOK = {
+    Roots = { kind = "move", range = 90, aim = "flat" },
+    Pounce = { kind = "move", range = 18, aim = "flat" },
+    Swarm = { kind = "move", range = 32, aim = "up" },
+    BlackHole = { kind = "move", range = 54, aim = "flat" },
+    Foxfire = { kind = "move", range = 142, aim = "flat" },
+    Stomp = { kind = "ability", range = 138, aim = "up" },
+}
+local function flatAim(fromPos, toPos, look)
+    local d = toPos - fromPos
+    d = Vector3.new(d.X, 0, d.Z)
+    if d.Magnitude > 0.1 then return d.Unit end
+    if look then
+        local flat = Vector3.new(look.X, 0, look.Z)
+        if flat.Magnitude > 0.01 then return flat.Unit end
+    end
+    return Vector3.new(0, 0, -1)
+end
+local function skillDirection(book, hrp, tPos)
+    if book and book.aim == "up" then return Vector3.new(0, 1, 0) end
+    return flatAim(hrp.Position, tPos, hrp.CFrame.LookVector)
 end
 local function makeRayParams(extra)
     local rp = RaycastParams.new(); rp.FilterType = Enum.RaycastFilterType.Exclude
@@ -1174,7 +1203,9 @@ local function huntTick(dt)
     local now = os.clock()
 
     -- =========================================================
-    -- Bite + Move Skill (รองรับพารามิเตอร์ตาม Spy Log จาก skill_hybrid.lua)
+    -- Bite + Move / Ability (พารามิเตอร์ตาม Spy 2026-12-04)
+    -- Move:FireServer(Vector3, nil)  เซิร์ฟเวอร์เลือกสกิลที่ใส่ (Foxfire, Roots, Pounce, Swarm, BlackHole)
+    -- Ability:FireServer(Vector3, nil) สำหรับช่อง Ability เช่น Stomp
     -- =========================================================
     -- Bite
     if S.fullAuto or S.biteOn then
@@ -1202,46 +1233,20 @@ local function huntTick(dt)
         end
     end
 
-    -- Move Skill
+    -- Move skill (Q): FireServer(direction, nil) ตามสปาย — ระยะตามสกิลที่ MoveFx ตอบกลับ
     if S.fullAuto or S.skillOn then
         if now - (S.lastFire.Move or 0) >= CFG.MoveInterval then
             local m = resolve({ "ReplicatedStorage", "AntRemotes", "Move" })
+            local book = SKILL_BOOK[S.moveSkill or ""]
+            local range = (book and book.range) or S.skillRange or CFG.SkillRange
             if m and targetAlive(S.target) then
                 local tPos = getPosition(S.target)
-                if tPos and (tPos - hrp.Position).Magnitude <= CFG.SkillRange then
+                if tPos and (tPos - hrp.Position).Magnitude <= range then
                     faceTowards(hrp, tPos)
-                    local d = tPos - hrp.Position
-                    d = Vector3.new(d.X, 0, d.Z)
-                    local direction
-                    if d.Magnitude > 0.1 then
-                        direction = d.Unit
-                    else
-                        local look = hrp.CFrame.LookVector
-                        direction = Vector3.new(look.X, 0, look.Z)
-                        if direction.Magnitude > 0.01 then
-                            direction = direction.Unit
-                        else
-                            direction = Vector3.new(0, 0, -1)
-                        end
-                    end
-
-                    local targetId = nil
-                    if S.target and S.target.Parent then
-                        local id = S.target:GetAttribute("ID")
-                            or S.target:GetAttribute("Id")
-                            or S.target:GetAttribute("NetworkId")
-                            or S.target:GetAttribute("networkId")
-                        id = tonumber(id)
-                        if id and id < 0 then targetId = id end
-                    end
-
-                    pcall(function()
-                        if targetId then
-                            m:FireServer(direction, targetId)
-                        else
-                            m:FireServer(direction, nil)
-                        end
-                    end)
+                    local direction = skillDirection(book, hrp, tPos)
+                    S.pendingMoveDir = direction
+                    S.pendingMoveAt = now
+                    pcall(function() m:FireServer(direction, nil) end)
                     S.lastFire.Move = now
                 end
             end
@@ -1271,16 +1276,18 @@ local function huntTick(dt)
         end
     end
 
-    -- Chain Lighting / Ability / Skill (ทุก 2 วินาที)
+    -- Ability (Stomp และสกิลช่อง Ability): ยิงเฉพาะรีโมต Ability ไม่เดา Lightning/Zap
     if S.fullAuto or S.autoAbility then
         if now - (S.lastFire.ChainLight or 0) >= (CFG.ChainLightInterval or 2.0) then
-            local remoteNames = { "Ability", "Skill", "Lightning", "Zap", "Static" }
-            for _, name in ipairs(remoteNames) do
-                local r = resolve({ "ReplicatedStorage", "AntRemotes", name })
-                if r then
-                    pcall(fireRemote, r, {})
+            local r = resolve({ "ReplicatedStorage", "AntRemotes", "Ability" })
+            local book = SKILL_BOOK[S.abilitySkill or ""] or SKILL_BOOK.Stomp
+            local range = (book and book.range) or S.abilityRange or 138
+            if r and targetAlive(S.target) then
+                local tPos = getPosition(S.target)
+                if tPos and (tPos - hrp.Position).Magnitude <= range then
+                    local direction = skillDirection(book, hrp, tPos)
+                    pcall(function() r:FireServer(direction, nil) end)
                     S.lastFire.ChainLight = now
-                    break
                 end
             end
         end
@@ -1533,6 +1540,29 @@ end
 --  * Shout   : ข้อความประกาศ -> "RAINING WORMS" เปิดโหมดฝนหนอน, "... IS DOWN" สั่งสแกนเป้าหมายใหม่ทันที
 -- ============================================================
 do
+    local function onMoveFx(pkt)
+        if type(pkt) ~= "table" or type(pkt.k) ~= "string" or pkt.k == "FoxfireHit" then return end
+        local book = SKILL_BOOK[pkt.k]
+        if S.pendingMoveDir and typeof(pkt.d) == "Vector3" and os.clock() - (S.pendingMoveAt or 0) < 1.5 then
+            local sent, echo = S.pendingMoveDir, pkt.d
+            if sent.Magnitude > 0.2 and echo.Magnitude > 0.2 and sent.Unit:Dot(echo.Unit) > 0.92 and pkt.e ~= nil then
+                S.selfId = pkt.e
+                S.pendingMoveDir = nil
+            end
+        end
+        if book and book.kind == "move" and S.selfId ~= nil and pkt.e == S.selfId then
+            S.moveSkill = pkt.k
+            S.skillRange = book.range
+        end
+    end
+    local function onAbilityFx(pkt)
+        if type(pkt) ~= "table" or type(pkt.k) ~= "string" then return end
+        if S.selfId ~= nil and pkt.e == S.selfId then
+            S.abilitySkill = pkt.k
+            local book = SKILL_BOOK[pkt.k]
+            if book then S.abilityRange = book.range end
+        end
+    end
     local function onEventFx(...)
         local args = { ... }
         local name, state = tostring(args[1]), tostring(args[2])
@@ -1565,6 +1595,8 @@ do
     end
     task.spawn(listen, "EventFx", onEventFx)
     task.spawn(listen, "Shout", onShout)
+    task.spawn(listen, "MoveFx", onMoveFx)
+    task.spawn(listen, "AbilityFx", onAbilityFx)
 end
 
 local function tryRebirth()
@@ -1659,7 +1691,7 @@ tx("TextLabel", {
     Font = Enum.Font.GothamBold, TextSize = 15, TextTruncate = Enum.TextTruncate.AtEnd,
 }, header)
 local subtitle = tx("TextLabel", {
-    Position = UDim2.fromOffset(34, 26), Size = UDim2.new(1, -124, 0, 14), Text = "v6.4 | READY",
+    Position = UDim2.fromOffset(34, 26), Size = UDim2.new(1, -124, 0, 14), Text = "v6.5 | READY",
     Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = T.muted, TextTruncate = Enum.TextTruncate.AtEnd,
 }, header)
 local dragZone = new("Frame", { Size = UDim2.new(1, -92, 1, 0), BackgroundTransparency = 1, Active = true }, header)
@@ -1924,7 +1956,7 @@ Profiles.load()
 local NAMELOG_FILE = "NEWTJ_MainANT_namelog.json"
 local function exportNameLog()
     local out = {
-        game = "Ant Evolution", placeId = game.PlaceId, savedAt = os.time(), script = "NEWTJ HUNT MODE v6.4",
+        game = "Ant Evolution", placeId = game.PlaceId, savedAt = os.time(), script = "NEWTJ HUNT MODE v6.5",
         monsters = {}, unmatchedMonsters = {}, items = {}, worms = {}, events = Census.events, shouts = Census.shouts,
     }
     for name, rec in pairs(Census.monsters) do
@@ -2004,8 +2036,8 @@ L.err.TextTruncate = Enum.TextTruncate.None; L.err.AutomaticSize = Enum.Automati
 -- COMBAT: ระบบโจมตีที่ใช้ร่วมกันได้
 section(pCombat, "Attacks")
 toggleRow(pCombat, "Bite", "Auto bite on current target", FEAT.bite.get, FEAT.bite.set)
-toggleRow(pCombat, "Move skill", "Fire move skill when in range", FEAT.skill.get, FEAT.skill.set)
-toggleRow(pCombat, "Ability", "Ability / chain lightning every 2s", FEAT.ability.get, FEAT.ability.set)
+toggleRow(pCombat, "Move skill", "Q move: Foxfire, Roots, Pounce, Swarm, BlackHole", FEAT.skill.get, FEAT.skill.set)
+toggleRow(pCombat, "Ability", "Ability slot such as Stomp, every 2s in range", FEAT.ability.get, FEAT.ability.set)
 toggleRow(pCombat, "Aim lock", "Auto aim-lock remote", FEAT.aim.get, FEAT.aim.set)
 
 -- MOVE: การเคลื่อนที่
@@ -2285,9 +2317,10 @@ local function updateDetails()
     else
         L.stuck.Text = ("Stuck: %.1fs/%.1fs | Respawn: %d"):format(S.stuckTime, CFG.RespawnTime, S.respawnCount)
     end
-    local rem = math.max(0, CFG.MoveInterval - (os.clock() - (S.lastFire.Move or 0)))
-    L.skill.Text = ("Move Skill: %.1fs"):format(rem)
-    L.skill.TextColor3 = rem <= 0 and T.accent or T.text
+    local moveRem = math.max(0, CFG.MoveInterval - (os.clock() - (S.lastFire.Move or 0)))
+    local abilRem = math.max(0, (CFG.ChainLightInterval or 2) - (os.clock() - (S.lastFire.ChainLight or 0)))
+    L.skill.Text = ("%s: %.1fs | %s: %.1fs"):format(S.moveSkill or "Move", moveRem, S.abilitySkill or "Ability", abilRem)
+    L.skill.TextColor3 = (moveRem <= 0 or abilRem <= 0) and T.accent or T.text
     L.rb.Text = ("Rebirth: %d OK / %d fail"):format(S.okReb, S.failReb)
     local guardText = "Robux guard: " .. (S.robuxGuard and S.guardState or "OFF") .. " | closed " .. S.robuxClosed
     local evolveLeft = S.evolvePausedUntil - os.clock()
@@ -2366,4 +2399,4 @@ task.delay(relaunched and 3 or 0.4, function()
         updateProfInfo("Auto-loaded slot " .. n)
     end
 end)
-print("[NEWTJ HUNT MODE v6.4] Loaded! Mode: " .. S.perfMode .. " | Robux hooks: " .. S.hookCount .. " | Speed " .. CFG.SpeedMin .. "-" .. CFG.SpeedMax .. " (auto)")
+print("[NEWTJ HUNT MODE v6.5] Loaded! Mode: " .. S.perfMode .. " | Robux hooks: " .. S.hookCount .. " | Speed " .. CFG.SpeedMin .. "-" .. CFG.SpeedMax .. " (auto)")
