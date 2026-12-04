@@ -7,7 +7,9 @@ path = root / "main.lua"
 src = path.read_text(encoding="utf-8")
 if "rootMaid:DoCleaning()" in src:
     print("Maid already integrated")
-    sys.exit(0)
+    # P0 review fixes: ต่อด้วย tools/apply_p1_fixes.py (รันซ้ำได้) ผ่าน trigger เดิมของ workflow apply-p1-maid
+    import subprocess
+    sys.exit(subprocess.call([sys.executable, str(root / "tools" / "apply_p1_fixes.py")]))
 if "local function connect(sig, cb) local c = sig:Connect(cb); table.insert(conns, c); return c end" not in src:
     print("Unexpected main.lua shape; abort")
     sys.exit(1)
