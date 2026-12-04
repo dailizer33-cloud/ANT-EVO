@@ -1,0 +1,1 @@
+PLACEHOLDER — use GitHub raw or local copy of p0-baseline main.lua as frozen baseline. Content is large; the live main.lua on this branch is already the p0 snapshot.
