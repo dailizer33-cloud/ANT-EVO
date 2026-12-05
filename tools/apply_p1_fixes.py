@@ -18,7 +18,9 @@ src = path.read_text(encoding="utf-8")
 
 if MARK in src:
     print("P0 review fixes already applied")
-    sys.exit(0)
+    # P0.5: ต่อด้วย tools/apply_p1_survive.py (รันซ้ำได้)
+    import subprocess
+    sys.exit(subprocess.call([sys.executable, str(root / "tools" / "apply_p1_survive.py")]))
 
 EDITS = [
     ("evolveHeld: บล็อกเฉพาะบอส",
