@@ -5,9 +5,9 @@ Grouped tabs + Lite/Ultra performance + Collapsible window + Modern dark theme
 ]]
 local CFG = {
     -- ความเร็วเดินปรับอัตโนมัติ (ไม่มีตัวเลือก): ไกลเป้า = เร็ว, ใกล้เป้า = ช้าลง, หนีเซฟโซน = เร็วสุด (อยู่ในช่วงนี้เสมอ)
-    SpeedMin = 50, SpeedMax = 60,
+    SpeedMin = 40, SpeedMax = 60,
     AttackRange = 4, ScanRadius = 600, TeleportMode = false,
-    PathRefresh = 1.0, LookAhead = 10,
+    PathRefresh = 1.0, LookAhead = 15,
     NoclipDefault = true, NoclipKeepRootCollide = true,
     SafeZoneRadius = 85, EdgeCheckDist = 10,
     RoamMinDist = 180, RoamMaxDist = 250, RoamArriveDist = 15, RoamPointLife = 25,
